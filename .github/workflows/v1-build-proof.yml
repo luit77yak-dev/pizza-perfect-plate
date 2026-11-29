@@ -5,6 +5,7 @@ on:
       - 'integration/v1-cloudflare-*'
     paths:
       - 'src/**'
+      - 'audits/runtime-integration/**'
       - 'tests/**'
       - 'tools/integration/**'
       - '.github/workflows/v1-build-proof.yml'
@@ -62,6 +63,8 @@ jobs:
         run: node --experimental-strip-types --test tests/multisegment-food.test.mjs
       - name: Verify durable commercial checkout client
         run: node --experimental-strip-types --test tests/commercial-buyer-client.test.mjs
+      - name: Verify archived Food Auth transport without credentials
+        run: node --test tests/food-auth-runtime.test.mjs
       - name: Candidate production build (no upload, no deploy)
         run: bun run build
       - name: Verify build output exists
