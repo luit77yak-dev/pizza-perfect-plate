@@ -70,3 +70,6 @@ jobs:
           set -euo pipefail
           test -d .output
           find .output -type f | wc -l
+
+      - name: Compose private Food Worker from real SSR output (dry run only)
+        run: python3 audits/runtime-integration/compose-closed.py food
