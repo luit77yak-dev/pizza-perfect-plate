@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {prepareBrasaCart} from './brasa77-cart.mjs';
+const id=n=>`00000000-0000-4000-8000-${String(n).padStart(12,'0')}`;
+const now=Date.parse('2026-12-05T12:00:00Z');
+const catalog=()=>({selection_contract:'GROUP_ADDONS_V1',context:{domain:'mvp.neroxa.ia.br',instance_status:'ACTIVE',instance_id:id(1),organization_id:id(2)},availability:{contract:'INSTANCE_AVAILABILITY_V1',instance_id:id(1),configured:true,open:true,checked_at:new Date(now).toISOString()},settings:{delivery_enabled:true,pickup_enabled:true,min_order_amount:10},categories:[{id:id(3),active:true}],products:[{id:id(4),category_id:id(3),active:true,price:19.9,metadata:{kind:'BURGER',available:true}}],addon_groups:[{id:id(5),active:true,required:true,min_selections:1,max_selections:1,products:[{product_id:id(4)}],addons:[{id:id(6),active:true,price_delta:'3.50'},{id:id(7),active:true,price_delta:4}]}],delivery_zones:[{active:true,neighborhoods:['São João'],delivery_fee:5,minimum_order:20}]});
+const cart=()=>[{productId:id(4),quantity:2,addonIds:[id(6)]}];
+const run=(c=catalog(),items=cart(),fulfillment='PICKUP',neighborhood=null,time=now)=>prepareBrasaCart(c,items,fulfillment,neighborhood,time);
+test('pickup uses exact Food item contract and integer-cent totals',()=>{const r=run();assert.equal(r.expected_total,46.8);assert.equal(r.delivery_fee,0);assert.deepEqual(r.items[0],{product_id:id(4),selection_contract:'GROUP_ADDONS_V1',quantity:2,expected_unit_price:23.4,group_addon_ids:[id(6)],size_id:null,crust_id:null,notes:null});});
+test('delivery uses the canonical neighborhood and server catalog fee',()=>{const r=run(catalog(),cart(),'DELIVERY',' sao  joao ');assert.equal(r.expected_total,51.8);assert.equal(r.neighborhood,'São João');});
+test('reject another domain or unavailable store',()=>{const c=catalog();c.context.domain='food.neroxa.ia.br';assert.throws(()=>run(c));const d=catalog();d.availability.open=false;assert.throws(()=>run(d));});
+test('reject stale or cross-instance availability',()=>{assert.throws(()=>run(catalog(),cart(),'PICKUP',null,now+91000));const c=catalog();c.availability.instance_id=id(99);assert.throws(()=>run(c));});
+test('reject unknown, duplicate, missing and excess additions',()=>{for(const a of [[id(99)],[id(6),id(6)],[],[id(6),id(7)]])assert.throws(()=>run(catalog(),[{...cart()[0],addonIds:a}]));});
+test('reject missing zone or ambiguous zone',()=>{assert.throws(()=>run(catalog(),cart(),'DELIVERY','Other'));const c=catalog();c.delivery_zones.push({...c.delivery_zones[0]});assert.throws(()=>run(c,cart(),'DELIVERY','São João'));});
+test('reject disabled pickup and minimum delivery order',()=>{const c=catalog();c.settings.pickup_enabled=false;assert.throws(()=>run(c));const d=catalog();d.delivery_zones[0].minimum_order=99;assert.throws(()=>run(d,cart(),'DELIVERY','São João'));});
+test('reject inactive category and unsupported product options',()=>{const c=catalog();c.categories[0].active=false;assert.throws(()=>run(c));const d=catalog();d.products[0].metadata.options=[{id:'tamanho'}];assert.throws(()=>run(d));});
+test('reject bad money and quantities',()=>{const c=catalog();c.products[0].price=1.001;assert.throws(()=>run(c));assert.throws(()=>run(catalog(),[{...cart()[0],quantity:11}]));});
