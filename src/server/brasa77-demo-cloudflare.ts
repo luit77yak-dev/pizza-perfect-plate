@@ -5,7 +5,7 @@ const role='neroxa_food_demo_runtime_v1';
 const fields=['purpose','decision','project','artifactId','version','host','surface','releaseId','notBefore','keyId'];
 const hex=/^[0-9a-f]{64}$/, uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 type Row=Record<string,unknown>;
-type Statement={bind:(...v:unknown[])=>{first:()=>Promise<Row|null>}};
+type Statement={bind:(...v:unknown[])=>{first:()=>Promise<Row|null>;run:()=>Promise<{success:boolean;meta?:{changes?:number}}>}};
 type Env={
  DEMO_CONTROL:{withSession:(mode:'first-primary')=>{prepare:(s:string)=>Statement}};
  DEMO_HYPERDRIVE:{connectionString:string};
@@ -57,7 +57,7 @@ export async function reserveBrasa77Ingress(request:Request,env:Env,now=Date.now
   return true;
  }catch{return false;}
 }
-export function createBrasa77CloudflareWorker(env:Env,makeClient:(connectionString:string)=>Client){
+function createBrasa77Connection(env:Env,makeClient:(connectionString:string)=>Client){
  const admit=brasa77Admission(env);
  const connect=async()=>{
   await admit();
@@ -73,5 +73,31 @@ export function createBrasa77CloudflareWorker(env:Env,makeClient:(connectionStri
    return {query:(sql:string,values:unknown[])=>c.query(sql,values),release:()=>c.end()};
   }catch(e){try{await c.end();}catch{}throw e;}
  };
+ return {admit,connect};
+}
+export function createBrasa77CloudflareWorker(env:Env,makeClient:(connectionString:string)=>Client){
+ const {admit,connect}=createBrasa77Connection(env,makeClient);
  return createBrasa77SiteWorker({assertReviewedDemoAdmission:admit,reserveIngress:r=>reserveBrasa77Ingress(r,env),connect},env.ASSETS);
+}
+// Scheduled-only maintenance. No HTTP endpoint or caller-controlled cutoff.
+// Closed/revoked versions must never mutate storage via this handler.
+export async function runBrasa77Maintenance(env:Env,makeClient:(connectionString:string)=>Client,cron:string,now=Date.now){
+ if(cron!=='*/5 * * * *')throw Error('Unexpected maintenance schedule');
+ const {admit,connect}=createBrasa77Connection(env,makeClient);
+ await admit();
+ const cutoff=Math.floor(now()/60000)-1440;
+ if(!Number.isSafeInteger(cutoff)||cutoff<=0)throw Error('Invalid cutoff');
+ const result=await env.DEMO_CONTROL.withSession('first-primary').prepare(
+  'DELETE FROM brasa77_demo_ingress_v1 WHERE (bucket,identity) IN (SELECT bucket,identity FROM brasa77_demo_ingress_v1 WHERE bucket<? ORDER BY bucket,identity LIMIT 1000)'
+ ).bind(cutoff).run();
+ if(!result.success)throw Error('Demo ingress maintenance failed');
+ await admit();
+ const client=await connect();
+ try{
+  await admit();
+  const pg=await client.query('SELECT neroxa_food_demo_v1.cleanup_expired() AS result',[]);
+  if(pg.rows.length!==1||!pg.rows[0]?.result)throw Error('Demo session maintenance failed');
+  await admit();
+  return {ingressDeleted:result.meta?.changes??null,sessionCleanup:pg.rows[0].result};
+ }finally{await client.release();}
 }

@@ -4,6 +4,7 @@ on:
     branches: [feat/brasa77-isolated-food-demo-20261205]
     paths:
       - 'audits/demo-runtime/brasa77-postgres-runtime*'
+      - 'audits/demo-runtime/brasa77-postgres-retention*'
       - 'src/server/brasa77-demo-*.ts'
       - '.github/workflows/brasa77-postgres-runtime.yml'
 permissions:
@@ -43,6 +44,8 @@ jobs:
         run: |
           psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE brasa77_installer NOLOGIN CREATEROLE BYPASSRLS NOSUPERUSER; GRANT CREATE ON DATABASE brasa77_test TO brasa77_installer;'
           psql -X -v ON_ERROR_STOP=1 -c 'SET ROLE brasa77_installer' -f audits/demo-runtime/brasa77-postgres-runtime-candidate.sql
+      - name: Apply review-only retention candidate on disposable PostgreSQL
+        run: psql -X -v ON_ERROR_STOP=1 -c 'SET ROLE brasa77_installer' -f audits/demo-runtime/brasa77-postgres-retention-candidate.sql
       - name: Verify new roles and private schema ACL
         run: |
           psql -X -v ON_ERROR_STOP=1 <<'SQL'

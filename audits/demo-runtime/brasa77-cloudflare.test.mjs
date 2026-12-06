@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {brasa77Admission,reserveBrasa77Ingress,createBrasa77CloudflareWorker} from '../../src/server/brasa77-demo-cloudflare.ts';
+import {brasa77Admission,reserveBrasa77Ingress,createBrasa77CloudflareWorker,runBrasa77Maintenance} from '../../src/server/brasa77-demo-cloudflare.ts';
 const fields=['purpose','decision','project','artifactId','version','host','surface','releaseId','notBefore','keyId'];
 const b64=b=>Buffer.from(b).toString('base64url');
 async function fixture(){
@@ -36,4 +36,21 @@ test('wrong DB identity fails closed before any DEMO procedure',async()=>{
  const f=await fixture();let statements=[],closed=0;
  const worker=createBrasa77CloudflareWorker(f.env,()=>({connect:async()=>{},query:async(sql)=>{statements.push(sql);return {rows:[{role:'postgres',session_role:'postgres',db:'postgres'}]};},end:async()=>{closed++;}}));
  assert.equal((await worker(req())).status,503);assert.equal(statements.length,1);assert.equal(closed,1);
+});
+
+test('maintenance is scheduled-only, admitted, bounded, and checks dedicated database identity',async()=>{
+ const f=await fixture(),operations=[];let closed=0;
+ const original=f.env.DEMO_CONTROL.withSession;
+ f.env.DEMO_CONTROL.withSession=mode=>{const db=original(mode);return {prepare(sql){if(!sql.startsWith('DELETE'))return db.prepare(sql);return {bind(cutoff){return {async run(){operations.push({sql,cutoff});return {success:true,meta:{changes:3}};}}}};}}};
+ const now=()=>1800000000000;
+ const makeClient=()=>({connect:async()=>{},query:async(sql)=>{operations.push({sql});return {rows:[sql.startsWith('SELECT current_user')?{role:'neroxa_food_demo_runtime_v1',session_role:'neroxa_food_demo_runtime_v1',db:'postgres'}:{result:{sessionsDeleted:2}}]};},end:async()=>{closed++;}});
+ await assert.rejects(()=>runBrasa77Maintenance(f.env,makeClient,'* * * * *',now));assert.equal(operations.length,0);
+ const result=await runBrasa77Maintenance(f.env,makeClient,'*/5 * * * *',now);
+ assert.deepEqual(result,{ingressDeleted:3,sessionCleanup:{sessionsDeleted:2}});
+ assert.equal(operations[0].cutoff,Math.floor(now()/60000)-1440);
+ assert.match(operations[0].sql,/WHERE bucket<\? ORDER BY bucket,identity LIMIT 1000/);
+ assert.equal(operations[2].sql,'SELECT neroxa_food_demo_v1.cleanup_expired() AS result');
+ assert.equal(closed,1);f.replace(null);
+ await assert.rejects(()=>runBrasa77Maintenance(f.env,makeClient,'*/5 * * * *',now));
+ assert.equal(operations.length,3);
 });

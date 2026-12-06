@@ -42,6 +42,29 @@ assert.throws(()=>run("UPDATE neroxa_food_demo_v1.shop SET state='REVOKED';"));
 assert.equal(run('SELECT count(*) FROM neroxa_food_demo_v1.orders;',false),'1');
 assert.equal(run('SELECT count(*) FROM neroxa_food_demo_v1.receipts;',false),'1');
 assert.equal(run('SELECT count(*) FROM neroxa_food_demo_v1.history;',false),'5');
+// Expiry must deny every order action and allow only a fresh catalog capability.
+run("UPDATE neroxa_food_demo_v1.sessions SET created_at=clock_timestamp()-interval '3 hours',expires_at=clock_timestamp()-interval '1 hour' WHERE id=(SELECT session_id FROM neroxa_food_demo_v1.orders LIMIT 1);",false);
+assert.notEqual((await req('tracking',{orderId:order.orderId},cookie)).status,200);
+assert.notEqual((await req('admin/list',{},cookie)).status,200);
+r=await req('catalog',{},cookie);assert.equal(r.status,200);
+const renewed=r.headers.get('set-cookie').split(';')[0];assert.notEqual(renewed,cookie);
+r=await req('admin/list',{},renewed);assert.deepEqual((await r.json()).orders,[]);
+assert.notEqual((await req('tracking',{orderId:order.orderId},renewed)).status,200);
+r=await req('catalog',{},renewed);assert.equal(r.status,200);assert.equal(r.headers.get('set-cookie'),null);
+// Expired but within retention remains; cleanup cannot delete active sessions.
+assert.equal(JSON.parse(run('SELECT neroxa_food_demo_v1.cleanup_expired();')).sessionsDeleted,0);
+assert.throws(()=>run('DELETE FROM neroxa_food_demo_v1.sessions;'));
+assert.throws(()=>run('UPDATE neroxa_food_demo_v1.sessions SET retention_hold=true;'));
+// Preserve a separate pinned synthetic evidence session; purge the old order graph.
+run("UPDATE neroxa_food_demo_v1.sessions SET retention_hold=true,created_at=clock_timestamp()-interval '28 hours',expires_at=clock_timestamp()-interval '26 hours' WHERE id NOT IN (SELECT session_id FROM neroxa_food_demo_v1.orders) AND id=(SELECT id FROM neroxa_food_demo_v1.sessions WHERE id NOT IN (SELECT session_id FROM neroxa_food_demo_v1.orders) ORDER BY created_at LIMIT 1);",false);
+run("UPDATE neroxa_food_demo_v1.sessions SET created_at=clock_timestamp()-interval '28 hours',expires_at=clock_timestamp()-interval '26 hours' WHERE id=(SELECT session_id FROM neroxa_food_demo_v1.orders LIMIT 1);",false);
+assert.equal(JSON.parse(run('SELECT neroxa_food_demo_v1.cleanup_expired();')).sessionsDeleted,1);
+assert.equal(run('SELECT count(*) FROM neroxa_food_demo_v1.orders;',false),'0');
+assert.equal(run('SELECT count(*) FROM neroxa_food_demo_v1.receipts;',false),'0');
+assert.equal(run('SELECT count(*) FROM neroxa_food_demo_v1.history;',false),'0');
+assert.equal(run('SELECT count(*) FROM neroxa_food_demo_v1.sessions WHERE retention_hold;',false),'1');
+assert.equal(run('SELECT count(*) FROM neroxa_food_demo_v1.sessions;',false),'2');
+assert.equal(JSON.parse(run('SELECT neroxa_food_demo_v1.cleanup_expired();')).sessionsDeleted,0);
 run("UPDATE neroxa_food_demo_v1.shop SET state='REVOKED';",false);
 assert.notEqual((await req('tracking',{orderId:order.orderId},cookie)).status,200);
 console.log('BRASA77_POSTGRES_HTTP_PASS order persisted, simulated Pix, full transition, isolated sessions, runtime grants');

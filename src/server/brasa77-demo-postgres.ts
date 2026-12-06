@@ -40,14 +40,17 @@ export function createBrasa77PostgresRuntime(ports:Ports){
     // An anonymous visitor is explicitly permitted to play both customer and
     // merchant INSIDE THEIR OWN disposable session only. No commercial admin role.
     // A session is issued only on catalog, after HTTP checks and ingress quota.
-    if(!token){
-     if(access!=='customer'||req.url!==host+'/api/demo/catalog')return null;
-     token=randomBytes(32).toString('hex');
-     const result=await sql('SELECT neroxa_food_demo_v1.open_session($1) AS result',[digest(token)]);
-     issued=true;
-     return result as Awaited<ReturnType<DemoRuntimePorts['authenticate']>>;
+    if(token){
+     const scope=await sql('SELECT neroxa_food_demo_v1.session_scope($1) AS result',[digest(token)]);
+     if(scope!==null)return scope as Awaited<ReturnType<DemoRuntimePorts['authenticate']>>;
+     // Expired/revoked/missing capabilities never authorize an action.
+     // Only a fresh catalog request can establish a new isolated session.
     }
-    return await sql('SELECT neroxa_food_demo_v1.session_scope($1) AS result',[digest(token)]) as Awaited<ReturnType<DemoRuntimePorts['authenticate']>>;
+    if(access!=='customer'||req.url!==host+'/api/demo/catalog')return null;
+    token=randomBytes(32).toString('hex');
+    const result=await sql('SELECT neroxa_food_demo_v1.open_session($1) AS result',[digest(token)]);
+    issued=true;
+    return result as Awaited<ReturnType<DemoRuntimePorts['authenticate']>>;
    },
    async execute({scope,action,body}){
     if(!token)throw Error('Missing capability');
