@@ -3,9 +3,11 @@
 -- Role creation and external grants require independent review on the installed baseline.
 BEGIN;
 CREATE ROLE neroxa_food_demo_runtime_v1 NOLOGIN NOINHERIT NOBYPASSRLS;
+CREATE ROLE neroxa_food_demo_owner_v1 NOLOGIN NOINHERIT NOBYPASSRLS;
 CREATE SCHEMA neroxa_food_demo_v1;
 REVOKE ALL ON SCHEMA neroxa_food_demo_v1 FROM PUBLIC, anon, authenticated, service_role;
-GRANT USAGE ON SCHEMA neroxa_food_demo_v1 TO neroxa_food_demo_runtime_v1;
+GRANT USAGE ON SCHEMA neroxa_food_demo_v1 TO neroxa_food_demo_runtime_v1, neroxa_food_demo_owner_v1;
+GRANT CREATE ON SCHEMA neroxa_food_demo_v1 TO neroxa_food_demo_owner_v1;
 CREATE TABLE neroxa_food_demo_v1.shop (
   host text PRIMARY KEY CHECK(host='mvp.neroxa.ia.br'),
   instance_id uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
@@ -57,18 +59,19 @@ REVOKE ALL ON ALL TABLES IN SCHEMA neroxa_food_demo_v1 FROM PUBLIC, anon, authen
 DO $rls$ DECLARE t text; BEGIN
  FOREACH t IN ARRAY ARRAY['shop','sessions','orders','receipts','history'] LOOP
  EXECUTE format('ALTER TABLE neroxa_food_demo_v1.%I ENABLE ROW LEVEL SECURITY',t);
- EXECUTE format('CREATE POLICY demo_runtime_only ON neroxa_food_demo_v1.%I TO neroxa_food_demo_runtime_v1 USING (true) WITH CHECK (true)',t);
+ EXECUTE format('ALTER TABLE neroxa_food_demo_v1.%I FORCE ROW LEVEL SECURITY',t);
+ EXECUTE format('CREATE POLICY demo_runtime_only ON neroxa_food_demo_v1.%I TO neroxa_food_demo_owner_v1 USING (true) WITH CHECK (true)',t);
  END LOOP;
 END $rls$;
--- RLS is role-level defense; visitor isolation is checked on every operation below.
--- Role cannot update shop, change payment fields, or read any commercial data through this schema.
-GRANT SELECT ON neroxa_food_demo_v1.shop TO neroxa_food_demo_runtime_v1;
-GRANT SELECT,INSERT ON neroxa_food_demo_v1.sessions TO neroxa_food_demo_runtime_v1;
-GRANT SELECT,INSERT,UPDATE(status) ON neroxa_food_demo_v1.orders TO neroxa_food_demo_runtime_v1;
-GRANT SELECT,INSERT ON neroxa_food_demo_v1.receipts,neroxa_food_demo_v1.history TO neroxa_food_demo_runtime_v1;
+-- Runtime has EXECUTE only. NOLOGIN non-bypass owner is limited to the private tables.
+-- Visitor capability is rechecked in every operation; no public RPC or public schema grants.
+GRANT SELECT,UPDATE(host) ON neroxa_food_demo_v1.shop TO neroxa_food_demo_owner_v1;
+GRANT SELECT,INSERT,UPDATE(revoked) ON neroxa_food_demo_v1.sessions TO neroxa_food_demo_owner_v1;
+GRANT SELECT,INSERT,UPDATE(status) ON neroxa_food_demo_v1.orders TO neroxa_food_demo_owner_v1;
+GRANT SELECT,INSERT ON neroxa_food_demo_v1.receipts,neroxa_food_demo_v1.history TO neroxa_food_demo_owner_v1;
 
 CREATE FUNCTION neroxa_food_demo_v1.open_session(p_digest text) RETURNS jsonb
-LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,neroxa_food_demo_v1 AS $fn$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,neroxa_food_demo_v1,pg_temp AS $fn$
 DECLARE s shop%rowtype; v sessions%rowtype; t timestamptz:=clock_timestamp();
 BEGIN
  SELECT * INTO s FROM shop WHERE host='mvp.neroxa.ia.br' AND state='READY' FOR SHARE;
@@ -78,19 +81,19 @@ BEGIN
 END $fn$;
 
 CREATE FUNCTION neroxa_food_demo_v1.session_scope(p_digest text) RETURNS jsonb
-LANGUAGE sql SECURITY INVOKER SET search_path=pg_catalog,neroxa_food_demo_v1 AS $fn$
+LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,neroxa_food_demo_v1,pg_temp AS $fn$
  SELECT jsonb_build_object('instanceId',s.instance_id,'organizationId',s.organization_id,'sessionId',v.id,'expiresAt',floor(extract(epoch FROM v.expires_at)*1000)::bigint,'mode','DEMO','paymentMode','SIMULATED_ONLY','gatewayConfigured',false)
  FROM sessions v JOIN shop s ON s.host=v.host
  WHERE v.digest=p_digest AND v.expires_at>clock_timestamp() AND NOT v.revoked AND s.state='READY'
 $fn$;
 
 CREATE FUNCTION neroxa_food_demo_v1.order_dto(p orders,p_shop shop) RETURNS jsonb
-LANGUAGE sql SECURITY INVOKER SET search_path=pg_catalog,neroxa_food_demo_v1 AS $fn$
+LANGUAGE sql SECURITY INVOKER SET search_path=pg_catalog,neroxa_food_demo_v1,pg_temp AS $fn$
  SELECT jsonb_build_object('instanceId',p_shop.instance_id,'organizationId',p_shop.organization_id,'sessionId',p.session_id,'orderId',p.id,'orderNumber',p.order_number,'amountCents',p.amount_cents,'status',p.status,'fulfillment',p.fulfillment,'simulation',true,'financialConfirmation',false)
 $fn$;
 
 CREATE FUNCTION neroxa_food_demo_v1.run_action(p_digest text,p_session uuid,p_action text,p_body jsonb) RETURNS jsonb
-LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,neroxa_food_demo_v1 AS $fn$
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,neroxa_food_demo_v1,pg_temp AS $fn$
 DECLARE
  s shop%rowtype; v sessions%rowtype; o orders%rowtype; r receipts%rowtype;
  line jsonb; product jsonb; grp jsonb; addon jsonb; zone jsonb;
@@ -176,7 +179,12 @@ BEGIN
  RAISE EXCEPTION 'Invalid demo action';
 END $fn$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA neroxa_food_demo_v1 FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA neroxa_food_demo_v1 TO neroxa_food_demo_runtime_v1;
+ALTER FUNCTION neroxa_food_demo_v1.open_session(text) OWNER TO neroxa_food_demo_owner_v1;
+ALTER FUNCTION neroxa_food_demo_v1.session_scope(text) OWNER TO neroxa_food_demo_owner_v1;
+ALTER FUNCTION neroxa_food_demo_v1.order_dto(neroxa_food_demo_v1.orders,neroxa_food_demo_v1.shop) OWNER TO neroxa_food_demo_owner_v1;
+ALTER FUNCTION neroxa_food_demo_v1.run_action(text,uuid,text,jsonb) OWNER TO neroxa_food_demo_owner_v1;
+REVOKE CREATE ON SCHEMA neroxa_food_demo_v1 FROM neroxa_food_demo_owner_v1;
+GRANT EXECUTE ON FUNCTION neroxa_food_demo_v1.open_session(text),neroxa_food_demo_v1.session_scope(text),neroxa_food_demo_v1.run_action(text,uuid,text,jsonb) TO neroxa_food_demo_runtime_v1;
 -- Candidate stays DRAFT. Demo UUIDs are never commercial organization/instance identifiers.
 -- Catalog is the fixed original V3 menu; add-ons and delivery zone explicitly simulated.
 INSERT INTO neroxa_food_demo_v1.shop(host,catalog) VALUES('mvp.neroxa.ia.br',$catalog${"categories":[{"id":"00000000-0000-4000-8000-000000000010","name":"Burgers","active":true,"sort_order":0},{"id":"00000000-0000-4000-8000-000000000011","name":"Acompanhamentos","active":true,"sort_order":1},{"id":"00000000-0000-4000-8000-000000000012","name":"Bebidas","active":true,"sort_order":2}],"products":[{"id":"00000000-0000-4000-8000-000000000020","name":"Brasa Double","slug":"brasa-double","price":39.9,"category_id":"00000000-0000-4000-8000-000000000010","description":"Dois smash burgers, cheddar duplo, cebola caramelizada, picles e molho da casa.","active":true,"sort_order":0,"metadata":{"kind":"BURGER","available":true}},{"id":"00000000-0000-4000-8000-000000000021","name":"Classic 77","slug":"classic-77","price":29.9,"category_id":"00000000-0000-4000-8000-000000000010","description":"Blend artesanal, cheddar, alface crocante, tomate e molho especial.","active":true,"sort_order":1,"metadata":{"kind":"BURGER","available":true}},{"id":"00000000-0000-4000-8000-000000000022","name":"Bacon Smoke","slug":"bacon-smoke","price":42.9,"category_id":"00000000-0000-4000-8000-000000000010","description":"Double smash, bacon crocante, cheddar e barbecue defumado.","active":true,"sort_order":2,"metadata":{"kind":"BURGER","available":true}},{"id":"00000000-0000-4000-8000-000000000023","name":"Crispy Chicken","slug":"crispy-chicken","price":32.9,"category_id":"00000000-0000-4000-8000-000000000010","description":"Frango empanado crocante, coleslaw e maionese da casa.","active":true,"sort_order":3,"metadata":{"kind":"BURGER","available":true}},{"id":"00000000-0000-4000-8000-000000000024","name":"Fritas Brasa","slug":"fritas-brasa","price":24.9,"category_id":"00000000-0000-4000-8000-000000000011","description":"Batatas douradas com cheddar cremoso e bacon crocante.","active":true,"sort_order":4,"metadata":{"kind":"SIDE","available":true}},{"id":"00000000-0000-4000-8000-000000000025","name":"Cola artesanal","slug":"cola-artesanal","price":9.9,"category_id":"00000000-0000-4000-8000-000000000012","description":"Cola gelada, servida com muito gelo.","active":true,"sort_order":5,"metadata":{"kind":"DRINK","available":true}}],"addon_groups":[{"id":"00000000-0000-4000-8000-000000000091","name":"Adicionais de demonstração","required":false,"min_selections":0,"max_selections":2,"active":true,"sort_order":0,"products":[{"product_id":"00000000-0000-4000-8000-000000000020","sort_order":0},{"product_id":"00000000-0000-4000-8000-000000000021","sort_order":0},{"product_id":"00000000-0000-4000-8000-000000000022","sort_order":0},{"product_id":"00000000-0000-4000-8000-000000000023","sort_order":0}],"addons":[{"id":"00000000-0000-4000-8000-000000000092","name":"Cheddar extra","price_delta":3,"active":true,"sort_order":0},{"id":"00000000-0000-4000-8000-000000000093","name":"Bacon extra","price_delta":5,"active":true,"sort_order":1}]}],"delivery_zones":[{"id":"00000000-0000-4000-8000-000000000090","name":"Bairro fictício","active":true,"delivery_fee":7.9,"minimum_order":0}],"settings":{"delivery_enabled":true,"pickup_enabled":true,"min_order_amount":0}}$catalog$::jsonb);
