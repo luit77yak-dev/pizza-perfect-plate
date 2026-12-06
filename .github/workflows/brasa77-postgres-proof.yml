@@ -3,7 +3,7 @@ on:
   push:
     branches: [feat/brasa77-isolated-food-demo-20261205]
     paths:
-      - 'audits/demo-runtime/brasa77-postgres-proof.sql'
+      - 'audits/demo-runtime/**'
       - '.github/workflows/brasa77-postgres-proof.yml'
   workflow_dispatch:
 permissions:
@@ -38,3 +38,15 @@ jobs:
           PGUSER: brasa77_test
           PGPASSWORD: disposable-ci-only
         run: psql -X --set ON_ERROR_STOP=1 --file audits/demo-runtime/brasa77-postgres-proof.sql
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Connect draft catalog, cart, database receipt and operational view
+        env:
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGDATABASE: brasa77_test
+          PGUSER: brasa77_test
+          PGPASSWORD: disposable-ci-only
+        run: node audits/demo-runtime/brasa77-full-flow-proof.mjs
