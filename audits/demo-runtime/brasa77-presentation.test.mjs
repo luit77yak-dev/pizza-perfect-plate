@@ -1,0 +1,14 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {trackingView, operationalQueues} from './brasa77-presentation.mjs';
+const instance='11111111-1111-4111-8111-111111111111';
+const other='22222222-2222-4222-8222-222222222222';
+const order=(n,status,fulfillment='DELIVERY',instance_id=instance)=>({id:`33333333-3333-4333-8333-${String(n).padStart(12,'0')}`,status,fulfillment,instance_id,customer_phone:'synthetic-not-returned'});
+test('delivery has a distinct delivery step',()=>{const v=trackingView('OUT_FOR_DELIVERY','DELIVERY');assert.equal(v.label,'Saiu para entrega');assert.equal(v.steps.filter(s=>s.current).length,1);assert.equal(v.steps.filter(s=>s.complete).length,4);});
+test('pickup does not show a driver step',()=>{const v=trackingView('READY','PICKUP');assert.equal(v.label,'Pronto para retirada');assert.ok(!v.steps.some(s=>s.status==='OUT_FOR_DELIVERY'));});
+test('pickup completion uses the actual DELIVERED state',()=>{const v=trackingView('DELIVERED','PICKUP');assert.equal(v.label,'Retirado');assert.equal(v.terminal,true);});
+test('cancelled is terminal without false progress',()=>{const v=trackingView('CANCELLED','DELIVERY');assert.equal(v.cancelled,true);assert.equal(v.terminal,true);assert.deepEqual(v.steps,[]);});
+test('unknown states and impossible pickup are rejected',()=>{assert.throws(()=>trackingView('PAID','DELIVERY'));assert.throws(()=>trackingView('OUT_FOR_DELIVERY','PICKUP'));});
+test('queues distinguish kitchen, pickup, dispatch, delivery and history',()=>{const q=operationalQueues([order(1,'RECEIVED'),order(2,'CONFIRMED'),order(3,'PREPARING'),order(4,'READY','PICKUP'),order(5,'READY'),order(6,'OUT_FOR_DELIVERY'),order(7,'DELIVERED'),order(8,'CANCELLED')],instance);assert.deepEqual(Object.values(q).map(a=>a.length),[1,2,1,1,1,2]);assert.ok(!JSON.stringify(q).includes('customer_phone'));});
+test('foreign tenant fails the entire view',()=>assert.throws(()=>operationalQueues([order(1,'READY'),order(2,'READY','DELIVERY',other)],instance)));
+test('duplicates and invalid IDs rejected',()=>{assert.throws(()=>operationalQueues([order(1,'READY'),order(1,'READY')],instance));assert.throws(()=>operationalQueues([], 'bad'));});

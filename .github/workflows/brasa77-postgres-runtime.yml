@@ -1,0 +1,61 @@
+name: BRASA 77 — PostgreSQL HTTP integration
+on:
+  push:
+    branches: [feat/brasa77-isolated-food-demo-20261205]
+    paths:
+      - 'audits/demo-runtime/brasa77-postgres-runtime*'
+      - 'audits/demo-runtime/brasa77-postgres-retention*'
+      - 'src/server/brasa77-demo-*.ts'
+      - '.github/workflows/brasa77-postgres-runtime.yml'
+permissions:
+  contents: read
+jobs:
+  demo-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: brasa77_test
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: brasa77_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U brasa77_test -d brasa77_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: 127.0.0.1
+      PGDATABASE: brasa77_test
+      PGUSER: brasa77_test
+      PGPASSWORD: disposable-ci-only
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Prepare disposable Supabase role fixture
+        run: psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;'
+      - name: Reproduce managed PostgreSQL installer permissions
+        run: |
+          psql -X -v ON_ERROR_STOP=1 -c 'CREATE ROLE brasa77_installer NOLOGIN CREATEROLE BYPASSRLS NOSUPERUSER; GRANT CREATE ON DATABASE brasa77_test TO brasa77_installer;'
+          psql -X -v ON_ERROR_STOP=1 -c 'SET ROLE brasa77_installer' -f audits/demo-runtime/brasa77-postgres-runtime-candidate.sql
+      - name: Apply review-only retention candidate on disposable PostgreSQL
+        run: psql -X -v ON_ERROR_STOP=1 -c 'SET ROLE brasa77_installer' -f audits/demo-runtime/brasa77-postgres-retention-candidate.sql
+      - name: Verify new roles and private schema ACL
+        run: |
+          psql -X -v ON_ERROR_STOP=1 <<'SQL'
+          DO $check$
+          BEGIN
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname IN ('neroxa_food_demo_runtime_v1','neroxa_food_demo_owner_v1') AND (rolcanlogin OR rolsuper OR rolcreaterole OR rolbypassrls)) THEN RAISE EXCEPTION 'Demo role not restricted'; END IF;
+            IF EXISTS (SELECT FROM pg_roles WHERE rolname='brasa77_installer' AND pg_has_role(oid,'neroxa_food_demo_owner_v1','SET')) THEN RAISE EXCEPTION 'Temporary owner membership remains'; END IF;
+            IF EXISTS (SELECT FROM pg_roles r CROSS JOIN pg_namespace n WHERE r.rolname IN ('anon','authenticated','service_role') AND n.nspname='neroxa_food_demo_v1' AND has_schema_privilege(r.oid,n.oid,'USAGE')) THEN RAISE EXCEPTION 'Public API role can access schema'; END IF;
+            IF (SELECT count(*) FROM neroxa_food_demo_v1.shop WHERE state='DRAFT')<>1 THEN RAISE EXCEPTION 'Draft installation required'; END IF;
+          END $check$;
+          SQL
+      - name: Exercise HTTP runtime with real PostgreSQL and limited role
+        run: node audits/demo-runtime/brasa77-postgres-runtime-proof.mjs
