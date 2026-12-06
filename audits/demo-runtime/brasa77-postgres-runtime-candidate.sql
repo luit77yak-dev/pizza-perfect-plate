@@ -87,7 +87,7 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,neroxa_food_demo_v1,pg_
  WHERE v.digest=p_digest AND v.expires_at>clock_timestamp() AND NOT v.revoked AND s.state='READY'
 $fn$;
 
-CREATE FUNCTION neroxa_food_demo_v1.order_dto(p orders,p_shop shop) RETURNS jsonb
+CREATE FUNCTION neroxa_food_demo_v1.order_dto(p neroxa_food_demo_v1.orders,p_shop neroxa_food_demo_v1.shop) RETURNS jsonb
 LANGUAGE sql SECURITY INVOKER SET search_path=pg_catalog,neroxa_food_demo_v1,pg_temp AS $fn$
  SELECT jsonb_build_object('instanceId',p_shop.instance_id,'organizationId',p_shop.organization_id,'sessionId',p.session_id,'orderId',p.id,'orderNumber',p.order_number,'amountCents',p.amount_cents,'status',p.status,'fulfillment',p.fulfillment,'simulation',true,'financialConfirmation',false)
 $fn$;
